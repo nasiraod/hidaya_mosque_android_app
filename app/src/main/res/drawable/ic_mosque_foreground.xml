@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Mosque Main Body - Vivid Light Green -->
+    <path
+        android:fillColor="#A5D6A7"
+        android:pathData="M34,74 L74,74 L74,54 C74,42.95 65.05,34 54,34 C42.95,34 34,42.95 34,54 L34,74 Z" />
+
+    <!-- Mosque Base - Vivid Light Green -->
+    <path
+        android:fillColor="#A5D6A7"
+        android:pathData="M30,74 L78,74 L78,78 L30,78 Z" />
+
+    <!-- Golden Crescent Moon -->
+    <path
+        android:fillColor="#FFD700"
+        android:pathData="M54,16 c-4.42,0 -8,3.58 -8,8 s3.58,8 8,8 c1.58,0 3.04,-0.46 4.28,-1.25 c-2.58,1.32 -5.54,1.24 -7.88,-0.52 c-3.2,-2.4 -3.88,-6.96 -1.48,-10.16 c1.3,-1.72 3.2,-2.71 5.17,-2.71 c1.58,0 3.04,0.46 4.28,1.25 c-1.24,-0.79 -2.7,-1.25 -4.37,-1.25 Z" />
+
+</vector>
