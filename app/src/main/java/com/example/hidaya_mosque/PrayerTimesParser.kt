@@ -1,14 +1,14 @@
 package com.example.hidaya_mosque
 
+import android.annotation.SuppressLint
 import android.util.Log
+import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.jsoup.Jsoup
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
-import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -18,106 +18,77 @@ import javax.net.ssl.*
 
 class PrayerTimesParser {
 
+    private val gson = Gson()
+
+    // Internal DTOs for the new API
+    private data class ApiScheduleResponse(
+        val date: String,
+        val fajr: ApiPrayerTime,
+        val sunrise: String,
+        val dhuhr: ApiPrayerTime,
+        val asr: ApiPrayerTime,
+        val maghrib: ApiPrayerTime,
+        val isha: ApiPrayerTime
+    )
+
+    private data class ApiPrayerTime(
+        val azan: String,
+        val iqama: String
+    )
+
     suspend fun fetchPrayerTimes(): PrayerTimesToday = withContext(Dispatchers.IO) {
-        val allResults = mutableListOf<List<PrayerTime>>()
         val today = LocalDate.now()
-        val isFriday = today.dayOfWeek == DayOfWeek.FRIDAY
-
-        val urls = listOf(
-            "https://theisbc.ca/prayer-times/tv/maintable",
-            "https://theisbc.ca/prayer-times/tv/main2",
-            "https://theisbc.ca/"
-        )
-
+        val url = "https://iqama.theisbc.ca/api/v1/schedule?date=$today"
+        
         try {
-            for (url in urls) {
-                val text = fetchRawText(url) ?: continue
-                val extracted = extractPrayersFromText(text)
-                
-                if (extracted.size >= 5) {
-                    val cleaned = extracted.filter { 
-                        if (it.name.contains("Jumua", true)) isFriday else true 
-                    }.map { 
-                        if (it.name.contains("Sunrise", true)) it.copy(iqama = "-") else it 
-                    }
-                    allResults.add(cleaned)
-                    if (url.contains("maintable") && cleaned.size >= 5) break
-                }
+            val json = fetchRawText(url)
+            if (json != null) {
+                val apiResponse = gson.fromJson(json, ApiScheduleResponse::class.java)
+                return@withContext mapResponseToModel(apiResponse)
             }
         } catch (e: Exception) {
-            Log.e("PrayerTimesParser", "Global error: ${e.message}")
+            Log.e("PrayerTimesParser", "Error fetching from API: ${e.message}")
         }
 
-        val bestList = allResults.maxByOrNull { it.size } ?: emptyList()
-        val uniqueList = bestList.distinctBy { it.name.lowercase() }
+        PrayerTimesToday(prayerTimes = emptyList())
+    }
+
+    private fun mapResponseToModel(response: ApiScheduleResponse): PrayerTimesToday {
+        val prayerTimes = mutableListOf<PrayerTime>()
+        val inputFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH)
+        val outputFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)
+
+        fun formatTime(timeStr: String): String {
+            return try {
+                LocalTime.parse(timeStr, inputFormatter).format(outputFormatter)
+            } catch (_: Exception) {
+                timeStr
+            }
+        }
+
+        // Add prayers
+        prayerTimes.add(PrayerTime("Fajr", formatTime(response.fajr.azan), formatTime(response.fajr.iqama)))
+        prayerTimes.add(PrayerTime("Sunrise", formatTime(response.sunrise), "-"))
         
-        // Chronological sort
-        val sortedList = sortChronologically(uniqueList)
+        // Handle Jumu'ah / Dhuhr logic
+        val isFriday = LocalDate.now().dayOfWeek == java.time.DayOfWeek.FRIDAY
+        if (isFriday) {
+            // Note: The new API labels Friday noon as Dhuhr, but we'll display it as Jumua for the user
+            prayerTimes.add(PrayerTime("Jumua", formatTime(response.dhuhr.azan), formatTime(response.dhuhr.iqama)))
+        } else {
+            prayerTimes.add(PrayerTime("Dhuhr", formatTime(response.dhuhr.azan), formatTime(response.dhuhr.iqama)))
+        }
+
+        prayerTimes.add(PrayerTime("Asr", formatTime(response.asr.azan), formatTime(response.asr.iqama)))
+        prayerTimes.add(PrayerTime("Maghrib", formatTime(response.maghrib.azan), formatTime(response.maghrib.iqama)))
+        prayerTimes.add(PrayerTime("Isha", formatTime(response.isha.azan), formatTime(response.isha.iqama)))
 
         val now = LocalDateTime.now()
-        val lastUpdated = now.format(DateTimeFormatter.ofPattern("MMM dd, HH:mm:ss"))
-        val fetchedDate = now.toLocalDate().toString()
-
-        PrayerTimesToday(
-            prayerTimes = sortedList,
-            lastUpdated = lastUpdated,
-            fetchedDate = fetchedDate
+        return PrayerTimesToday(
+            prayerTimes = prayerTimes,
+            lastUpdated = now.format(DateTimeFormatter.ofPattern("MMM dd, HH:mm:ss")),
+            fetchedDate = now.toLocalDate().toString()
         )
-    }
-
-    private fun sortChronologically(list: List<PrayerTime>): List<PrayerTime> {
-        val formatter = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)
-        return list.sortedBy { prayer ->
-            try {
-                LocalTime.parse(prayer.azan.uppercase(), formatter)
-            } catch (e: Exception) {
-                // If parsing fails, use a predefined order for stability
-                val order = listOf("Fajr", "Sunrise", "Dhuhr", "Jumua", "Asr", "Maghrib", "Isha")
-                val index = order.indexOfFirst { prayer.name.contains(it, true) }
-                LocalTime.MIDNIGHT.plusMinutes(if (index != -1) index.toLong() else 999L)
-            }
-        }
-    }
-
-    private fun extractPrayersFromText(text: String): List<PrayerTime> {
-        val list = mutableListOf<PrayerTime>()
-        val prayerNames = listOf(
-            "Fajr" to listOf("Fajr"),
-            "Sunrise" to listOf("Sunrise", "Shuruq"),
-            "Dhuhr" to listOf("Dhuhr", "Zuhr", "Zohr"),
-            "Asr" to listOf("Asr"),
-            "Maghrib" to listOf("Maghrib", "Maghreb"),
-            "Isha" to listOf("Isha"),
-            "Jumua" to listOf("Jumua", "Jumu'ah")
-        )
-
-        val timeRegex = """(\d{1,2}:\d{2})\s?([AP]M)""".toRegex(RegexOption.IGNORE_CASE)
-        val cleanText = text.replace(Regex("\\s+"), " ")
-
-        for ((displayName, searchNames) in prayerNames) {
-            for (searchName in searchNames) {
-                val index = cleanText.indexOf(searchName, ignoreCase = true)
-                if (index != -1) {
-                    val chunk = cleanText.substring(index, (index + 300).coerceAtMost(cleanText.length))
-                    val matches = timeRegex.findAll(chunk).toList()
-                    
-                    if (matches.isNotEmpty()) {
-                        // Normalize format to "h:mm AM/PM" (with space and uppercase)
-                        fun normalize(match: MatchResult): String {
-                            val time = match.groupValues[1]
-                            val ampm = match.groupValues[2].uppercase()
-                            return "$time $ampm"
-                        }
-
-                        val azan = normalize(matches[0])
-                        val iqama = if (matches.size > 1) normalize(matches[1]) else azan
-                        list.add(PrayerTime(displayName, azan, iqama))
-                        break 
-                    }
-                }
-            }
-        }
-        return list
     }
 
     private fun fetchRawText(urlStr: String): String? {
@@ -132,20 +103,20 @@ class PrayerTimesParser {
             connection.apply {
                 connectTimeout = 8000
                 readTimeout = 8000
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0")
             }
             if (connection.responseCode == HttpURLConnection.HTTP_OK) {
-                val html = connection.inputStream.bufferedReader().use { it.readText() }
-                Jsoup.parse(html).text() 
+                connection.inputStream.bufferedReader().use { it.readText() }
             } else null
-        } catch (e: Exception) { 
-            null 
+        } catch (e: Exception) {
+            Log.e("PrayerTimesParser", "HTTP Error: ${e.message}")
+            null
         } finally {
             connection?.disconnect()
         }
     }
 
+    @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
     private fun getUnsafeSSLSocketFactory(): SSLSocketFactory {
         val trustAllCerts = arrayOf<TrustManager>(object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
